@@ -125,8 +125,8 @@ def load_config() -> Dict[str, str]:
                 data = json.load(f)
             if isinstance(data, dict):
                 return data
-        except Exception:
-            continue
+        except (OSError, ValueError):       # missing / unreadable / not JSON: try the next one
+            _log.debug("load_config: cannot read %s", p, exc_info=True)
     return {}
 
 
