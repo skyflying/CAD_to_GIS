@@ -65,14 +65,52 @@ def _say(cb: ProgressCB, msg: str):
 # Settings
 # ---------------------------------------------------------------------
 
-def config_dir() -> str:
+def _config_dir_candidates() -> List[str]:
+    """Preferred settings folders for this OS, best first."""
+    home = os.path.expanduser("~")
+    c: List[str] = []
     if os.name == "nt":
-        base = os.environ.get("APPDATA") or os.path.expanduser("~")
-    else:
-        base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
-    d = os.path.join(base, "CAD_to_GIS")
-    os.makedirs(d, exist_ok=True)
-    return d
+        for env in ("APPDATA", "LOCALAPPDATA"):
+            if os.environ.get(env):
+                c.append(os.path.join(os.environ[env], "CAD_to_GIS"))
+    elif sys.platform == "darwin":
+        c.append(os.path.join(home, "Library", "Application Support", "CAD_to_GIS"))
+    if os.name != "nt":
+        xdg = os.environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config")
+        c.append(os.path.join(xdg, "CAD_to_GIS"))
+    c.append(os.path.join(home, ".cad_to_gis"))
+    try:
+        user = re.sub(r"[^0-9A-Za-z_.-]", "_", os.path.basename(home)) or "user"
+    except Exception:
+        user = "user"
+    c.append(os.path.join(tempfile.gettempdir(), f"CAD_to_GIS-{user}"))
+    return c
+
+
+_CONFIG_DIR: Optional[str] = None
+
+
+def config_dir() -> str:
+    """Writable settings folder; never raises.
+
+    The old version always used ~/.config/CAD_to_GIS and crashed the app at start-up
+    (PermissionError) when ~/.config was not writable — common on macOS, where that
+    folder is sometimes created by another tool as root. Now the first writable
+    candidate is used (macOS: ~/Library/Application Support/CAD_to_GIS).
+    """
+    global _CONFIG_DIR
+    if _CONFIG_DIR:
+        return _CONFIG_DIR
+    for d in _config_dir_candidates():
+        try:
+            os.makedirs(d, exist_ok=True)
+            if os.access(d, os.W_OK | os.X_OK):
+                _CONFIG_DIR = d
+                return d
+        except OSError:
+            _log.debug("config_dir: %s not usable", d, exc_info=True)
+    _CONFIG_DIR = tempfile.mkdtemp(prefix="CAD_to_GIS-")   # last resort, still never raise
+    return _CONFIG_DIR
 
 
 def _config_file() -> str:
@@ -80,12 +118,16 @@ def _config_file() -> str:
 
 
 def load_config() -> Dict[str, str]:
-    try:
-        with open(_config_file(), "r", encoding="utf-8") as f:
-            data = json.load(f)
-            return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
+    paths = [_config_file()] + [os.path.join(d, "dwg_tools.json") for d in _config_dir_candidates()]
+    for p in paths:
+        try:
+            with open(p, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            continue
+    return {}
 
 
 def save_config(cfg: Dict[str, str]) -> None:
@@ -175,7 +217,11 @@ def find_libredwg() -> Optional[str]:
     if _is_file(p):
         return os.path.abspath(p)
     exe = "dwg2dxf.exe" if os.name == "nt" else "dwg2dxf"
-    hits = glob.glob(os.path.join(_managed_libredwg_dir(), "**", exe), recursive=True)
+    hits: List[str] = []
+    for d in dict.fromkeys([config_dir()] + _config_dir_candidates()):   # current + older locations
+        root = os.path.join(d, "libredwg")
+        if os.path.isdir(root):
+            hits += glob.glob(os.path.join(root, "**", exe), recursive=True)
     if hits:
         return os.path.abspath(sorted(hits)[-1])
     p = _which("dwg2dxf")

@@ -53,7 +53,7 @@ DWG files are opened through an automatic fallback chain:
 | — | none | — | A dialog explains the options (download LibreDWG / set ODA path / save as DXF). |
 
 The UI shows which reader is active (**DWG reader** status) and offers *Set ODA path…*, *Download LibreDWG*, *ODA download page* and *Re-detect*.
-Tool paths are remembered in `%APPDATA%\CAD_to_GIS\dwg_tools.json` (Linux/macOS: `~/.config/CAD_to_GIS/`), shared by the standalone app and the QGIS plugin.
+Tool paths are remembered in `dwg_tools.json` in the first writable settings folder: Windows `%APPDATA%\CAD_to_GIS`, macOS `~/Library/Application Support/CAD_to_GIS`, Linux `~/.config/CAD_to_GIS` (fallbacks: `~/.cad_to_gis`, then a temp folder). Shared by the standalone app and the QGIS plugin.
 Behind a proxy/firewall, download `libredwg-<ver>-win64.zip` manually from <https://github.com/LibreDWG/libredwg/releases>, unzip it into `%APPDATA%\CAD_to_GIS\libredwg\` and press *Re-detect*.
 
 ## 🚀 Usage
@@ -73,6 +73,9 @@ Behind a proxy/firewall, download `libredwg-<ver>-win64.zip` manually from <http
 ---
 
 ## 📝 Changelog
+
+### 1.6.1 – 2026-12-26
+- Fixed start-up crash (`PermissionError`) when `~/.config` is not writable (seen on macOS): settings now go to the first writable folder (macOS `~/Library/Application Support/CAD_to_GIS`), and DWG tool detection never stops the app from starting
 
 ### 1.6.0 – 2026-12-26
 - **Log panel**: engine progress, warnings and errors are shown; the conversion summary lists failed layers (write errors used to be invisible)

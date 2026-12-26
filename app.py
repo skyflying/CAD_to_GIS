@@ -1,7 +1,7 @@
 import sys
 import os
 
-__version__ = "1.6.0"
+__version__ = "1.6.1"
 
 os.environ["QT_LOGGING_RULES"] = "qt.qpa.fonts.debug=false;qt.webengine.*=false"
 # allow "python path/to/app.py" from any working directory
