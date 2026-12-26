@@ -1,26 +1,27 @@
 # CAD to GIS
-It is a Python-based desktop application for converting CAD DXF files into GIS formats (Shapefile, GeoPackage).
+A Python desktop application (PySide6) for converting CAD drawings — **DXF and DWG** — into GIS formats (Shapefile, GeoPackage), with a map preview.
 It provides an easy-to-use graphical interface for scanning layers, selecting which layers to export, and handling CAD blocks either exploded or preserved (merged) before conversion.
 
 ---
 
 ## ✨ Features
 
-- **Fast layer scanning** with entity count per layer  
+- **Fast layer scanning**, including layers used only inside (nested) blocks  
 - **Layer selection UI** with _Select All_ and _Clear All_ buttons  
 - **Block handling modes**:
   - `explode` – break blocks into individual entities  
   - `keep-merge` – preserve blocks and merge into single geometries  
 - **Precise coordinate transformation** with source & target EPSG codes  
 - **Supports multi-layer output** – each layer saved as a separate Shapefile or GeoPackage layer  
-- **Detailed logging** with entity counts, progress, and final output list  
-- **Runs as standalone executable** (via PyInstaller)  
+- **Log panel** with progress, warnings and errors; a summary after each conversion lists what was written and what failed  
+- **DWG support** without ODA (see below) and **damaged-DXF recovery** (ezdxf recover)  
+- Can be **built as a standalone executable** with PyInstaller  
 
 ---
 
 ## 📦 Installation
 
-You can run the app from source or download a packaged executable.
+You can run the app from source or build an executable yourself.
 
 ### 1. From Source
 
@@ -35,7 +36,7 @@ Run the app:
 python app.py
 ```
 
-### From Executable (Windows)
+### 2. Build an executable (Windows)
 
 Build it yourself with PyInstaller: `pip install pyinstaller` then `python tools/build_exe.py` → `dist/CAD_to_GIS/CAD_to_GIS.exe`.
 
@@ -57,21 +58,14 @@ Behind a proxy/firewall, download `libredwg-<ver>-win64.zip` manually from <http
 
 ## 🚀 Usage
 
-1. Open a DXF file
-- Click "Browse" to select a DXF file.
-- Layers will be scanned and listed in the left panel.
-2. Select output location
-- Choose a folder for Shapefile output (.shp) or a GeoPackage file (.gpkg).
-3. Choose output driver
-- ESRI Shapefile or GPKG.
-4. Set coordinate system
-- Enter Source EPSG (default 3826) and optionally a Target EPSG.
-5. Select block handling mode
-- explode or keep-merge.
-6. Select layers
-- Pick specific layers or use Select All / Clear All buttons.
-7. Convert
--  Click "Convert" to start. Progress and logs will be shown in the right panel.
+1. **Open a CAD file** – *Browse CAD…* and pick a DXF or DWG (DWG goes through the reader chain above).
+2. **Analyze Layers** – lists every layer, including layers used inside blocks.
+3. **Select layers** – pick some, or none for *all* (*Select All* / *Clear*). Choosing a new file clears the list.
+4. **Coordinate systems** – Source EPSG (e.g. 3826 TWD97 / TM2) and optional Target EPSG (e.g. 4326). Invalid codes are rejected instead of silently replaced.
+5. **Blocks** – *Keep blocks* (one feature per INSERT) or explode; set the line-merge tolerance.
+6. **Output** – driver *ESRI Shapefile* (choose a folder) or *GPKG* (choose a `.gpkg` file).
+7. **Show in Map** (optional preview; very large layers show their first 20,000 features) and **Convert**.
+   Progress, warnings and errors appear in the **Log** panel; the final summary lists any layer that failed.
 
 ![image](https://github.com/skyflying/CAD_to_GIS/blob/main/Image.jpg)
 
@@ -79,6 +73,17 @@ Behind a proxy/firewall, download `libredwg-<ver>-win64.zip` manually from <http
 ---
 
 ## 📝 Changelog
+
+### 1.6.0 – 2026-12-26
+- **Log panel**: engine progress, warnings and errors are shown; the conversion summary lists failed layers (write errors used to be invisible)
+- Choosing a new input file clears the old layer list (stale selections could filter out everything → "No files were written")
+- Source/Target EPSG are validated with pyproj; invalid input is rejected instead of silently falling back to 3826 / no reprojection
+- Widget values are read before the worker thread starts (no Qt access from the background thread)
+- Map preview tells you when a large layer was truncated to 20,000 features
+- Damaged DXF files are opened with `ezdxf.recover` when `ezdxf.readfile` refuses them
+- *Set dwg2dxf path…* button (LibreDWG installed somewhere else); DWG guidance text in English
+- GPKG output: *Choose Output…* opens a save-file dialog when the driver is GPKG
+- Removed the extra confirmation pop-ups after choosing input/output; README corrected; GPL-3.0 LICENSE added
 
 ### 1.5.0 – 2026-10-11
 - DWG without ODA: ODA → LibreDWG (optional one-click download, Windows) → GDAL CAD driver (DWG R2000) → guidance dialog; DWG reader status row with *Set ODA path / Download LibreDWG / ODA download page / Re-detect*

@@ -20,11 +20,14 @@ import json
 import os
 import re
 import shutil
-import subprocess
+import subprocess  # nosec B404 - runs ODA/LibreDWG converters with list args, no shell
 import sys
 import tempfile
 import zipfile
 from typing import Callable, Dict, List, Optional, Tuple
+import logging
+
+_log = logging.getLogger(__name__)
 
 ProgressCB = Optional[Callable[[str], None]]
 
@@ -55,7 +58,7 @@ def _say(cb: ProgressCB, msg: str):
         try:
             cb(msg)
         except Exception:
-            pass
+            _log.debug("_say: ignored exception", exc_info=True)
 
 
 # ---------------------------------------------------------------------
@@ -90,7 +93,7 @@ def save_config(cfg: Dict[str, str]) -> None:
         with open(_config_file(), "w", encoding="utf-8") as f:
             json.dump(cfg, f, ensure_ascii=False, indent=2)
     except Exception:
-        pass
+        _log.debug("save_config: ignored exception", exc_info=True)
 
 
 def set_oda_path(path: Optional[str]) -> None:
@@ -209,7 +212,7 @@ def dwg_version(path: str) -> Tuple[str, str]:
         if magic.startswith("AC"):
             return magic, DWG_VERSIONS.get(magic, magic)
     except Exception:
-        pass
+        _log.debug("dwg_version: ignored exception", exc_info=True)
     return "", "unknown"
 
 
@@ -245,10 +248,17 @@ def detect_dwg_converter() -> str:
 # ---------------------------------------------------------------------
 
 def _run(cmd: List[str], timeout: int = 900) -> subprocess.CompletedProcess:
+    """Run a converter executable. cmd[0] must be an existing file (the ODA / LibreDWG
+    binary found or set by the user) and is made absolute; arguments are a list, never
+    a shell string."""
+    exe = cmd[0] if cmd else ""
+    if not os.path.isfile(exe):
+        raise RuntimeError(f"Converter executable not found: {exe!r}")
+    cmd = [os.path.abspath(exe)] + list(cmd[1:])
     kw = {}
     if os.name == "nt":
         kw["creationflags"] = 0x08000000          # CREATE_NO_WINDOW (ODA pops up a window)
-    return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,  # nosec B603
                           text=True, encoding="utf-8", errors="replace", timeout=timeout, **kw)
 
 
@@ -318,14 +328,15 @@ def dwg_to_temp_dxf_auto(dwg_path: str, prefer: str = "auto", dxf_version: str =
 
 
 def guidance_text(version_name: str = "") -> str:
-    v = f"（此檔為 DWG {version_name}）" if version_name and version_name != "unknown" else ""
+    v = f" (this file is DWG {version_name})" if version_name and version_name != "unknown" else ""
     return (
-        f"找不到可讀取此 DWG 的工具{v}。可擇一處理：\n\n"
-        "1. 下載 LibreDWG（免費、開源，約 12 MB，免安裝；本工具可代為下載）。\n"
-        "2. 安裝 ODA File Converter（品質最佳），裝好後按「重新偵測」或手動指定 ODAFileConverter.exe。\n"
-        "   注意：ODA 官方說明非會員僅限非商業用途，公司內使用請先確認授權。\n"
-        "3. 請出圖者另存為 DXF；或在 QGIS 使用 專案 → 匯入/匯出 → 「Import Layers from DWG/DXF」。\n\n"
-        "GDAL 內建讀取器只支援 DWG R2000（AC1015）。"
+        f"No tool available to read this DWG{v}. Options:\n\n"
+        "1. Download LibreDWG (free, open source, ~12 MB, no installation; this tool can download it for you).\n"
+        "2. Install ODA File Converter (best quality), then press Re-detect or set the path to ODAFileConverter.exe.\n"
+        "   Note: ODA states that non-members may use it for non-commercial purposes only.\n"
+        "3. Ask for the drawing as DXF, or in QGIS use Project → Import/Export → "
+        "\"Import Layers from DWG/DXF\".\n\n"
+        "GDAL's built-in reader supports DWG R2000 (AC1015) only."
     )
 
 
@@ -386,7 +397,7 @@ def _latest_libredwg_version() -> str:
             if m:
                 return m.group(1)
     except Exception:
-        pass
+        _log.debug("_latest_libredwg_version: ignored exception", exc_info=True)
     return LIBREDWG_FALLBACK_VERSION
 
 
@@ -427,7 +438,7 @@ def download_libredwg(on_progress: ProgressCB = None,
                     try:
                         on_percent(pct)
                     except Exception:
-                        pass
+                        _log.debug("download_libredwg: ignored exception", exc_info=True)
     _say(on_progress, f"[libredwg] {asset}: {got / 1e6:.1f} MB, SHA-256 {h.hexdigest()}")
 
     try:
@@ -446,7 +457,7 @@ def download_libredwg(on_progress: ProgressCB = None,
         try:
             os.remove(tmp_zip)
         except Exception:
-            pass
+            _log.debug("download_libredwg: ignored exception", exc_info=True)
 
     hits = glob.glob(os.path.join(dest, "**", "dwg2dxf.exe"), recursive=True)
     if not hits:

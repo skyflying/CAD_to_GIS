@@ -11,10 +11,12 @@ from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QFileDialog, QMessageBox,
     QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QListWidget, QListWidgetItem,
-    QLineEdit, QGroupBox, QCheckBox, QComboBox, QProgressBar, QDoubleSpinBox
+    QLineEdit, QGroupBox, QCheckBox, QComboBox, QProgressBar, QDoubleSpinBox,
+    QPlainTextEdit
 )
+from PySide6.QtGui import QTextCursor
 
-from services.conversion_service import precise_convert, write_outputs
+from services.conversion_service import precise_convert, write_outputs, read_dxf
 
 # DWG support: ODA -> LibreDWG -> GDAL CAD driver (R2000) -> guidance
 from services import dwg_support as dwg
@@ -50,11 +52,11 @@ def fast_scan_layers(dxf_paths: List[str]) -> List[str]:
             layers.update(dwg.gdal_cad_layers(path))
             continue
         try:
-            import ezdxf
+            import ezdxf  # noqa: F401  (ezdxf available? else use GDAL)
         except ImportError:                       # no ezdxf → list layers with GDAL/OGR
             layers.update(_ogr_dxf_layers(path))
             continue
-        doc = ezdxf.readfile(path)
+        doc = read_dxf(path)
         todo: List[str] = []
         for e in doc.modelspace():
             layers.add(getattr(e.dxf, "layer", "0") or "0")
@@ -149,9 +151,29 @@ def compute_geojson_bbox_for_selection(layers: Dict[str, Any], selected_layer_na
     return compute_geojson_dict_bbox(subset)
 
 
+def validate_epsg(text: str, label: str, allow_empty: bool) -> Optional[int]:
+    """Return a valid EPSG code (int) or None if empty and allowed; raise ValueError otherwise.
+    Invalid input used to fall back silently to 3826 / "no reprojection"."""
+    t = (text or "").strip().upper().replace("EPSG:", "")
+    if not t:
+        if allow_empty:
+            return None
+        raise ValueError(f"{label} is empty.")
+    if not t.isdigit():
+        raise ValueError(f"{label} must be a number, e.g. 3826 (TWD97 / TM2) or 4326 (WGS 84). Got: {text!r}")
+    code = int(t)
+    try:
+        from pyproj import CRS
+        CRS.from_epsg(code)
+    except Exception:
+        raise ValueError(f"{label}: EPSG:{code} is not a known coordinate reference system.")
+    return code
+
+
 # -------- Main Window (DXF-first; optional DWG via external converter) --------
 class MainWindow(QMainWindow):
     sig_percent = Signal(int)   # download progress from worker thread -> progress bar
+    sig_log = Signal(str)       # engine progress messages from worker thread -> log panel
 
     def __init__(self):
         super().__init__()
@@ -163,6 +185,7 @@ class MainWindow(QMainWindow):
         self._temp_files: List[str] = []  # track temp DXFs generated from DWG
         self._threads: List[QThread] = []  # keep references to running threads
         self._last_map_payload: Dict[str, Any] = {}  # store last shown GeoJSON dict
+        self._issues: List[str] = []                 # warnings/errors of the running task
 
 
         root = QWidget(self)
@@ -190,7 +213,7 @@ class MainWindow(QMainWindow):
         # Output folder / file
         outRow = QHBoxLayout()
         self.outPath = QLineEdit()
-        self.btnOut = QPushButton("Choose Output Folder…")
+        self.btnOut = QPushButton("Choose Output…")
         self.btnOut.clicked.connect(self.on_pick_out)
         outRow.addWidget(QLabel("Output:"))
         outRow.addWidget(self.outPath, 1)
@@ -237,14 +260,16 @@ class MainWindow(QMainWindow):
         self.lblDwg = QLabel()
         dwgRow.addWidget(self.lblDwg, 1)
         self.btnSetOda = QPushButton("Set ODA path…")
+        self.btnSetLibre = QPushButton("Set dwg2dxf path…")
         self.btnGetLibre = QPushButton("Download LibreDWG")
         self.btnOdaPage = QPushButton("ODA download page")
         self.btnRedetect = QPushButton("Re-detect")
         self.btnSetOda.clicked.connect(self.on_set_oda)
+        self.btnSetLibre.clicked.connect(self.on_set_libredwg)
         self.btnGetLibre.clicked.connect(lambda: self.on_download_libredwg())
         self.btnOdaPage.clicked.connect(lambda: dwg.open_url(dwg.ODA_DOWNLOAD_URL))
         self.btnRedetect.clicked.connect(self.refresh_dwg_status)
-        for b in (self.btnSetOda, self.btnGetLibre, self.btnOdaPage, self.btnRedetect):
+        for b in (self.btnSetOda, self.btnSetLibre, self.btnGetLibre, self.btnOdaPage, self.btnRedetect):
             dwgRow.addWidget(b)
         fileL.addLayout(dwgRow)
 
@@ -294,12 +319,28 @@ class MainWindow(QMainWindow):
         prgRow.addWidget(self.prog)
         left.addLayout(prgRow)
 
+        # --- Log ---
+        logBox = QGroupBox("Log")
+        logL = QVBoxLayout(logBox)
+        self.txtLog = QPlainTextEdit()
+        self.txtLog.setReadOnly(True)
+        self.txtLog.setMaximumBlockCount(5000)
+        logL.addWidget(self.txtLog)
+        clrRow = QHBoxLayout()
+        clrRow.addStretch(1)
+        btnClrLog = QPushButton("Clear log")
+        btnClrLog.clicked.connect(self.txtLog.clear)
+        clrRow.addWidget(btnClrLog)
+        logL.addLayout(clrRow)
+        left.addWidget(logBox, 2)
+
         # ===== Right: map (Leaflet) =====
         self.map = MapView(self)
         main.addWidget(self.map, 5)
         self.map.load_empty()
 
         self.sig_percent.connect(self._on_percent)
+        self.sig_log.connect(self.log)
         self.refresh_dwg_status()
 
     # -------- thread helper --------
@@ -331,7 +372,7 @@ class MainWindow(QMainWindow):
             self.prog.setRange(0, 0)       # back to "busy" style for the next task
         for w in (self.btnAnalyze, self.btnConvert, self.btnPick, self.btnOut,
                   self.btnSelAll, self.btnClear, self.btnShowMap, self.btnZoomSel,
-                  self.btnSetOda, self.btnGetLibre, self.btnRedetect):
+                  self.btnSetOda, self.btnSetLibre, self.btnGetLibre, self.btnRedetect):
             w.setEnabled(not busy)
         if not busy:
             self.btnGetLibre.setEnabled(dwg.libredwg_download_supported())
@@ -339,6 +380,37 @@ class MainWindow(QMainWindow):
     def _on_percent(self, pct: int):
         self.prog.setRange(0, 100)
         self.prog.setValue(pct)
+
+    # -------- log --------
+    _ISSUE_TAGS = ("[warn", "[error", "[write:warn", "[write:error", "[write:skip", "[ogr:warn",
+                   "[ogr:error", "[cad:warn", "[cad:error")
+
+    def log(self, msg: str):
+        """Append to the log panel (main thread; worker threads use sig_log.emit)."""
+        msg = str(msg or "")
+        if any(t in msg for t in self._ISSUE_TAGS):
+            self._issues.append(msg)
+        self.txtLog.appendPlainText(time.strftime("%H:%M:%S  ") + msg)
+        self.txtLog.moveCursor(QTextCursor.MoveOperation.End)
+
+    def _begin_task(self, title: str):
+        self._issues = []
+        self.log(f"===== {title} =====")
+
+    def _issues_text(self, limit: int = 15) -> str:
+        if not self._issues:
+            return ""
+        shown = self._issues[:limit]
+        more = len(self._issues) - len(shown)
+        txt = f"\n\n⚠ {len(self._issues)} warning(s)/error(s):\n" + "\n".join(shown)
+        if more > 0:
+            txt += f"\n… and {more} more (see Log)"
+        return txt
+
+    def _reset_for_new_input(self):
+        """New input file: layer names / selection / map payload of the old file no longer apply."""
+        self.lstLayers.clear()
+        self._last_map_payload = {}
 
     # -------- DWG tools --------
     def refresh_dwg_status(self):
@@ -358,6 +430,15 @@ class MainWindow(QMainWindow):
         if p:
             dwg.set_oda_path(p)
             self.refresh_dwg_status()
+        return bool(p)
+
+    def on_set_libredwg(self):
+        filt = "dwg2dxf (dwg2dxf*.exe)" if os.name == "nt" else "dwg2dxf (dwg2dxf*)"
+        p, _ = QFileDialog.getOpenFileName(self, "Locate LibreDWG dwg2dxf", "", filt)
+        if p:
+            dwg.set_libredwg_path(p)
+            self.refresh_dwg_status()
+            self.log(f"dwg2dxf path set: {p}")
         return bool(p)
 
     def on_download_libredwg(self, then=None):
@@ -405,6 +486,7 @@ class MainWindow(QMainWindow):
         box.setText(guidance)
         b_lib = box.addButton("Download LibreDWG", QMessageBox.AcceptRole) if dwg.libredwg_download_supported() else None
         b_oda = box.addButton("Set ODA path…", QMessageBox.ActionRole)
+        b_lw = box.addButton("Set dwg2dxf path…", QMessageBox.ActionRole)
         b_page = box.addButton("ODA download page", QMessageBox.ActionRole)
         box.addButton(QMessageBox.Cancel)
         box.exec()
@@ -414,16 +496,21 @@ class MainWindow(QMainWindow):
         elif clicked is b_oda:
             if self.on_set_oda():
                 self._load_dwg(path)
+        elif clicked is b_lw:
+            if self.on_set_libredwg():
+                self._load_dwg(path)
         elif clicked is b_page:
             dwg.open_url(dwg.ODA_DOWNLOAD_URL)
 
     def _load_dwg(self, path: str):
         """ODA / LibreDWG -> temp DXF; else GDAL CAD (R2000); else guidance dialog."""
         self._set_busy(True)
+        self._begin_task(f"Open DWG: {path}")
 
         def task_fn():
             try:
-                return dwg.open_dwg(path, prefer="auto", dxf_version="ACAD2013")
+                return dwg.open_dwg(path, prefer="auto", dxf_version="ACAD2013",
+                                    on_progress=self.sig_log.emit)
             except dwg.DwgUnavailableError as ex:
                 return ("unavailable", ex.guidance)
 
@@ -431,13 +518,15 @@ class MainWindow(QMainWindow):
             self._set_busy(False)
             kind, value = res
             if kind == "unavailable":
+                self.log("[error] no DWG reader could open this file")
                 self._show_dwg_guidance(path, value)
                 return
+            self._reset_for_new_input()
             if kind == "dxf":
                 self._temp_files.append(value)
                 self._files = [value]
                 self.inPath.setText(f"{path}  (via temp DXF)")
-                QMessageBox.information(self, "Info", "DWG converted to a temporary DXF. You can Analyze / Show / Convert now.")
+                self.log("DWG converted to a temporary DXF. You can Analyze / Show / Convert now.")
             else:
                 self._files = [value]
                 self.inPath.setText(f"{path}  (GDAL CAD driver)")
@@ -446,10 +535,12 @@ class MainWindow(QMainWindow):
                     "No ODA / LibreDWG found — reading this DWG R2000 directly with GDAL.\n"
                     "Blocks are not kept/merged, and hatches, splines and some entities may be missing.\n"
                     "Install ODA or download LibreDWG for full results.")
+                self.log("[warn] DWG read directly with GDAL CAD driver (R2000; limited entities)")
 
         def _err(_th, msg):
             self._set_busy(False)
-            QMessageBox.critical(self, "Error", msg)
+            self.log("[error] " + msg)
+            QMessageBox.critical(self, "Error", msg.split("--- TRACEBACK ---")[0])
 
         self._run_in_thread(task_fn, _done, _err)
 
@@ -489,18 +580,24 @@ class MainWindow(QMainWindow):
             return
 
         # default DXF path
+        self._reset_for_new_input()
         self.inPath.setText(path)
         self._files = [path]
-        QMessageBox.information(self, "Info", f"Input: {path}")
+        self.log(f"Input: {path}  — press 'Analyze Layers' to list its layers")
 
     def on_pick_out(self):
         if self._busy:
             return
-        d = QFileDialog.getExistingDirectory(self, "Choose Output Folder")
+        if self.cmbDriver.currentText() == "GPKG":
+            d, _ = QFileDialog.getSaveFileName(self, "Output GeoPackage", "", "GeoPackage (*.gpkg)")
+            if d and not d.lower().endswith(".gpkg"):
+                d += ".gpkg"
+        else:
+            d = QFileDialog.getExistingDirectory(self, "Choose Output Folder (Shapefiles)")
         if not d:
             return
         self.outPath.setText(d)
-        QMessageBox.information(self, "Info", f"Output: {d}")
+        self.log(f"Output: {d}")
 
     # -------- Actions --------
     def do_analyze(self):
@@ -516,6 +613,7 @@ class MainWindow(QMainWindow):
             return
 
         self._set_busy(True)
+        self._begin_task("Analyze layers")
         t0 = time.perf_counter()
 
         def task_fn():
@@ -528,11 +626,13 @@ class MainWindow(QMainWindow):
                 QMessageBox.information(self, "Done", "No layers found.")
                 return
             self._append_layers(layers)
+            self.log(f"Found {len(layers)} layers ({dt:.2f}s)")
             QMessageBox.information(self, "Done", f"Found {len(layers)} layers. (time {dt:.2f}s)")
 
         def _err(_th, msg: str):
             self._set_busy(False)
-            QMessageBox.critical(self, "Error", msg)
+            self.log("[error] " + msg)
+            QMessageBox.critical(self, "Error", msg.split("--- TRACEBACK ---")[0])
 
         self._run_in_thread(task_fn, _done, _err)
 
@@ -544,15 +644,17 @@ class MainWindow(QMainWindow):
             return
 
         try:
-            src = int(self.srcEpsg.text().strip() or "3826")
-        except Exception:
-            src = 3826
+            src = validate_epsg(self.srcEpsg.text(), "Source EPSG", allow_empty=False)
+        except ValueError as ex:
+            QMessageBox.warning(self, "Coordinate system", str(ex))
+            return
 
         target_layers = self._selected_layers()  # None => all
         keep_blocks = self.chkKeepBlocks.isChecked()
         mode = "keep-merge" if keep_blocks else "explode"
 
         self._set_busy(True)
+        self._begin_task("Show in map")
 
         def task_fn():
             buckets = precise_convert(
@@ -564,14 +666,16 @@ class MainWindow(QMainWindow):
                 target_layers=target_layers,
                 block_mode=mode,
                 merge_tolerance=0.5,   # lighter for preview
-                on_progress=None,
+                on_progress=self.sig_log.emit,
             )
             result: Dict[str, dict] = {}
+            truncated: List[str] = []
             MAX_FEAT = 20000
             for (layer, geom), gdf in buckets.items():
                 if gdf.empty:
                     continue
                 if len(gdf) > MAX_FEAT:
+                    truncated.append(f"{layer} ({geom}): {MAX_FEAT:,} of {len(gdf):,}")
                     gdf = gdf.iloc[:MAX_FEAT].copy()
                 try:
                     if str(getattr(gdf, "crs", None)).upper() not in ("EPSG:4326",):
@@ -586,7 +690,7 @@ class MainWindow(QMainWindow):
                 result[key] = gj_obj
             # compute bbox in WGS84 for auto-zoom
             bbox = compute_geojson_dict_bbox(result)  # (south, west, north, east) or None
-            return {"layers": result, "bbox": bbox}
+            return {"layers": result, "bbox": bbox, "truncated": truncated}
 
         def _done(_th, payload: Dict[str, Any]):
             self._set_busy(False)
@@ -602,10 +706,18 @@ class MainWindow(QMainWindow):
             self.map.show_geojson(layers)
             if bbox:
                 self.map.fit_bounds(tuple(bbox))  # (south, west, north, east)
+            self.log(f"Map: {len(layers)} layer(s) shown")
+            trunc = payload.get("truncated") or []
+            if trunc:
+                msg = ("Preview only shows the first features of very large layers "
+                       "(the conversion itself is complete):\n" + "\n".join(trunc))
+                self.log("[warn] " + msg.replace("\n", " | "))
+                QMessageBox.information(self, "Map preview", msg)
 
         def _err(_th, msg: str):
             self._set_busy(False)
-            QMessageBox.critical(self, "Error", msg)
+            self.log("[error] " + msg)
+            QMessageBox.critical(self, "Error", msg.split("--- TRACEBACK ---")[0])
 
         self._run_in_thread(task_fn, _done, _err)
 
@@ -647,20 +759,21 @@ class MainWindow(QMainWindow):
             return
 
         try:
-            src = int(self.srcEpsg.text().strip() or "3826")
-        except Exception:
-            src = 3826
-        try:
-            tgt = int(self.tgtEpsg.text().strip()) if self.tgtEpsg.text().strip() else None
-        except Exception:
-            tgt = None
+            src = validate_epsg(self.srcEpsg.text(), "Source EPSG", allow_empty=False)
+            tgt = validate_epsg(self.tgtEpsg.text(), "Target EPSG", allow_empty=True)
+        except ValueError as ex:
+            QMessageBox.warning(self, "Coordinate system", str(ex))
+            return
 
         target_layers = self._selected_layers()
         keep_blocks = self.chkKeepBlocks.isChecked()
         mode = "keep-merge" if keep_blocks else "explode"
         merge_tol = float(self.spinMergeTol.value())
+        overwrite = self.chkOverwrite.isChecked()   # read widgets here, never in the worker thread
 
         self._set_busy(True)
+        self._begin_task(f"Convert → {outp}  (EPSG:{src} → {('EPSG:' + str(tgt)) if tgt else 'no reprojection'}, "
+                         f"{mode}, {drv}, layers: {', '.join(target_layers) if target_layers else 'all'})")
         t0 = time.perf_counter()
 
         def task_fn():
@@ -673,30 +786,37 @@ class MainWindow(QMainWindow):
                 target_layers=target_layers,
                 block_mode=mode,
                 merge_tolerance=merge_tol,
-                on_progress=None,
+                on_progress=self.sig_log.emit,
             )
             written = write_outputs(
                 buckets,
                 out_path=outp,
                 driver=drv,
-                overwrite=self.chkOverwrite.isChecked(),
-                on_progress=None,
+                overwrite=overwrite,
+                on_progress=self.sig_log.emit,
             )
             return written
 
         def _done(_th, written):
             self._set_busy(False)
             dt = time.perf_counter() - t0
+            issues = self._issues_text()
             if not written:
-                QMessageBox.information(self, "Done", "No files were written.")
+                hint = "" if issues else ("\n\nCheck the layer selection (selected layers may not exist in this file) "
+                                          "and the Log panel.")
+                QMessageBox.warning(self, "Done", "No files were written." + hint + issues)
                 return
             lines = [f"- {w['layer']} ({w['count']}) → {w['path']}" for w in written]
-            summary = "\n".join(lines)
-            QMessageBox.information(self, "Done", f"Successfully wrote {len(written)} layer(s) in {dt:.2f}s.\n\n{summary}")
+            summary = "\n".join(lines[:30]) + (f"\n… and {len(lines) - 30} more" if len(lines) > 30 else "")
+            self.log(f"Done: {len(written)} layer(s) written in {dt:.2f}s" +
+                     (f", {len(self._issues)} warning(s)/error(s)" if self._issues else ""))
+            box = QMessageBox.warning if self._issues else QMessageBox.information
+            box(self, "Done", f"Wrote {len(written)} layer(s) in {dt:.2f}s.\n\n{summary}{issues}")
 
         def _err(_th, msg: str):
             self._set_busy(False)
-            QMessageBox.critical(self, "Error", msg)
+            self.log("[error] " + msg)
+            QMessageBox.critical(self, "Error", msg.split("--- TRACEBACK ---")[0])
 
         self._run_in_thread(task_fn, _done, _err)
 
