@@ -254,6 +254,15 @@ class MainWindow(QMainWindow):
         parmRow2.addStretch(1)
         fileL.addLayout(parmRow2)
 
+        # Output layout (row 3): one layer per CAD layer+geometry, or one per geometry type
+        parmRow3 = QHBoxLayout()
+        self.chkSingle = QCheckBox("Single layer per geometry type (points / lines / polygons) — "
+                                   "CAD layer stored in attribute 'cad_layer'")
+        self.chkSingle.setChecked(False)
+        parmRow3.addWidget(self.chkSingle)
+        parmRow3.addStretch(1)
+        fileL.addLayout(parmRow3)
+
         # DWG reader row: status + tools (ODA path / LibreDWG download / re-detect)
         dwgRow = QHBoxLayout()
         dwgRow.addWidget(QLabel("DWG reader:"))
@@ -770,10 +779,11 @@ class MainWindow(QMainWindow):
         mode = "keep-merge" if keep_blocks else "explode"
         merge_tol = float(self.spinMergeTol.value())
         overwrite = self.chkOverwrite.isChecked()   # read widgets here, never in the worker thread
+        single = self.chkSingle.isChecked()
 
         self._set_busy(True)
         self._begin_task(f"Convert → {outp}  (EPSG:{src} → {('EPSG:' + str(tgt)) if tgt else 'no reprojection'}, "
-                         f"{mode}, {drv}, layers: {', '.join(target_layers) if target_layers else 'all'})")
+                         f"{mode}, {drv}{', single layer per geometry' if single else ''}, layers: {', '.join(target_layers) if target_layers else 'all'})")
         t0 = time.perf_counter()
 
         def task_fn():
@@ -794,6 +804,7 @@ class MainWindow(QMainWindow):
                 driver=drv,
                 overwrite=overwrite,
                 on_progress=self.sig_log.emit,
+                single_layer_per_geom=single,
             )
             return written
 

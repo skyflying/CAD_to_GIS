@@ -13,6 +13,7 @@ It provides an easy-to-use graphical interface for scanning layers, selecting wh
   - `keep-merge` – preserve blocks and merge into single geometries  
 - **Precise coordinate transformation** with source & target EPSG codes  
 - **Supports multi-layer output** – each layer saved as a separate Shapefile or GeoPackage layer  
+- **Single layer per geometry type** (optional) – one `points` / `lines` / `polygons` table with the CAD layer in `cad_layer` and `feat_kind` (GEOMETRY / TEXT / BLOCK); idea and first implementation by Oisin-JK in the QGIS plugin (PR #6)  
 - **Log panel** with progress, warnings and errors; a summary after each conversion lists what was written and what failed  
 - **DWG support** without ODA (see below) and **damaged-DXF recovery** (ezdxf recover)  
 - Can be **built as a standalone executable** with PyInstaller  
@@ -63,7 +64,7 @@ Behind a proxy/firewall, download `libredwg-<ver>-win64.zip` manually from <http
 3. **Select layers** – pick some, or none for *all* (*Select All* / *Clear*). Choosing a new file clears the list.
 4. **Coordinate systems** – Source EPSG (e.g. 3826 TWD97 / TM2) and optional Target EPSG (e.g. 4326). Invalid codes are rejected instead of silently replaced.
 5. **Blocks** – *Keep blocks* (one feature per INSERT) or explode; set the line-merge tolerance.
-6. **Output** – driver *ESRI Shapefile* (choose a folder) or *GPKG* (choose a `.gpkg` file).
+6. **Output** – driver *ESRI Shapefile* (choose a folder) or *GPKG* (choose a `.gpkg` file). Optionally *Single layer per geometry type* for one points / lines / polygons table with a `cad_layer` attribute.
 7. **Show in Map** (optional preview; very large layers show their first 20,000 features) and **Convert**.
    Progress, warnings and errors appear in the **Log** panel; the final summary lists any layer that failed.
 
@@ -73,6 +74,10 @@ Behind a proxy/firewall, download `libredwg-<ver>-win64.zip` manually from <http
 ---
 
 ## 📝 Changelog
+
+### 1.7.0 – 2026-12-26
+- New option **Single layer per geometry type** (same as the QGIS plugin, contributed by Oisin-JK in plugin PR #6): one `points` / `lines` / `polygons` table instead of one per CAD layer; the CAD layer is kept in `cad_layer`, plus `feat_kind`. Also `--single-layer` in `tools/cli_convert.py`, which now writes GPKG when the output ends in `.gpkg`
+- Conversion engine synced with plugin 1.6.1 (identical `conversion_service.py` / `dwg_support.py`)
 
 ### 1.6.1 – 2026-12-26
 - Fixed start-up crash (`PermissionError`) when `~/.config` is not writable (seen on macOS): settings now go to the first writable folder (macOS `~/Library/Application Support/CAD_to_GIS`), and DWG tool detection never stops the app from starting

@@ -11,8 +11,10 @@ def log(msg: str):
     print(msg, flush=True)
 
 def main():
+    single = "--single-layer" in sys.argv
+    sys.argv = [a for a in sys.argv if a != "--single-layer"]
     if len(sys.argv) < 3:
-        print("用法: python -m tools.cli_convert <input.dxf|input.dwg> <out_dir> [src_epsg] [tgt_epsg]", file=sys.stderr)
+        print("用法: python -m tools.cli_convert <input.dxf|input.dwg> <out_dir|out.gpkg> [src_epsg] [tgt_epsg] [--single-layer]", file=sys.stderr)
         sys.exit(2)
     dxf = sys.argv[1]
     outdir = sys.argv[2]
@@ -35,7 +37,9 @@ def main():
     finally:
         if temp_dir:
             shutil.rmtree(temp_dir, ignore_errors=True)
-    written = write_outputs(buckets, out_path=outdir, driver="ESRI Shapefile", overwrite=True, on_progress=log)
+    driver = "GPKG" if outdir.lower().endswith(".gpkg") else "ESRI Shapefile"
+    written = write_outputs(buckets, out_path=outdir, driver=driver, overwrite=True, on_progress=log,
+                            single_layer_per_geom=single)
     if not written:
         log("[cli] 沒有寫出任何檔案")
     else:

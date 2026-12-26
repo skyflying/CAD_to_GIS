@@ -1246,6 +1246,63 @@ def _write_prj(shp_path: str, crs):
         _log.debug("_write_prj: ignored exception", exc_info=True)
 
 
+_GEOM_TABLE_NAMES = {"POINT": "points", "LINE": "lines", "POLYGON": "polygons"}
+
+
+def merge_buckets_by_geometry(buckets, say=lambda m: None):
+    """Collapse (CAD layer, geometry) buckets into one table per geometry type.
+
+    Result keys are ("points"|"lines"|"polygons", "POINT"|"LINE"|"POLYGON").
+    Every row gets:
+      cad_layer : the original CAD layer name
+      feat_kind : GEOMETRY (normal entity), TEXT (annotation point) or BLOCK
+                     (block-attribute point); TEXT/BLOCK rows come from the
+                     optional augment step and keep the real CAD layer in cad_layer.
+    The old "layer" / "src_layer" columns are dropped (their content is cad_layer).
+    """
+    import geopandas as gpd
+    import pandas as pd
+    groups: Dict[str, list] = {}
+    for (layer, geom), gdf in buckets.items():
+        g = (geom or "").upper()
+        if g not in _GEOM_TABLE_NAMES:
+            say(f"[merge:skip] unsupported geometry type {geom!r} in {layer}")
+            continue
+        df = gdf.copy()
+        if "src_layer" in df.columns and (layer == "BLOCKS" or str(layer).endswith("_TEXT")):
+            df["cad_layer"] = df["src_layer"].astype(str)
+            df["feat_kind"] = "BLOCK" if layer == "BLOCKS" else "TEXT"
+        else:
+            df["cad_layer"] = df["layer"].astype(str) if "layer" in df.columns else str(layer)
+            df["feat_kind"] = "GEOMETRY"
+        df = df.drop(columns=[c for c in ("layer", "src_layer") if c in df.columns])
+        groups.setdefault(g, []).append(df)
+
+    out = {}
+    for g, parts in groups.items():
+        crs = next((p.crs for p in parts if p.crs is not None), None)
+        merged = pd.concat(parts, ignore_index=True)
+        # GeoPackage/SQLite field names are case-insensitive: the engine writes block
+        # attributes as ATT_<tag>, the augment step as att_<tag>. Coalesce such
+        # columns into the first one seen, otherwise the whole table fails to write.
+        seen: Dict[str, str] = {}
+        for c in list(merged.columns):
+            k = str(c).lower()
+            if k in seen:
+                keep = seen[k]
+                merged[keep] = merged[keep].combine_first(merged[c])
+                merged = merged.drop(columns=[c])
+            else:
+                seen[k] = c
+        merged = gpd.GeoDataFrame(merged, geometry="geometry", crs=crs)
+        # put the identifying columns first
+        first = [c for c in ("cad_layer", "feat_kind") if c in merged.columns]
+        merged = merged[first + [c for c in merged.columns if c not in first]]
+        out[(_GEOM_TABLE_NAMES[g], g)] = merged
+        say(f"[merge] {_GEOM_TABLE_NAMES[g]}: {len(merged)} features from {len(parts)} bucket(s)")
+    return out
+
+
 def write_outputs(
     buckets: Dict[Tuple[str, str], "gpd.GeoDataFrame"],
     out_path: str,
@@ -1253,6 +1310,7 @@ def write_outputs(
     overwrite: bool = False,
     on_progress: ProgressCB = None,
     layer_prefix: str = "",
+    single_layer_per_geom: bool = False,
 ):
     """Write buckets to:
       - GPKG: one file, one layer per bucket named "<prefix><Layer>_<GEOM>"
@@ -1273,10 +1331,18 @@ def write_outputs(
         say("[write] empty buckets")
         return written
 
+    if single_layer_per_geom:
+        # one table per geometry type; CAD layer kept in the "cad_layer" attribute
+        buckets = merge_buckets_by_geometry(buckets, say)
+        if not buckets:
+            say("[write] nothing left after merging by geometry type")
+            return written
+
     used: set = set()
     names = {}
     for (layer, geom) in buckets.keys():
-        names[(layer, geom)] = _unique_name(_sanitize_filename(f"{layer_prefix}{layer}_{geom}"), used)
+        stem = f"{layer_prefix}{layer}" if single_layer_per_geom else f"{layer_prefix}{layer}_{geom}"
+        names[(layer, geom)] = _unique_name(_sanitize_filename(stem), used)
 
     # ---------------- GPKG ----------------
     is_gpkg = (driver and driver.upper() == "GPKG") or (out_path and out_path.lower().endswith(".gpkg"))
