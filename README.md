@@ -75,12 +75,10 @@ Behind a proxy/firewall, download `libredwg-<ver>-win64.zip` manually from <http
 
 ## 📝 Changelog
 
-### 1.7.0 – 2026-12-26
-- New option **Single layer per geometry type** (same as the QGIS plugin, contributed by Oisin-JK in plugin PR #6): one `points` / `lines` / `polygons` table instead of one per CAD layer; the CAD layer is kept in `cad_layer`, plus `feat_kind`. Also `--single-layer` in `tools/cli_convert.py`, which now writes GPKG when the output ends in `.gpkg`
-- Conversion engine synced with plugin 1.6.1 (identical `conversion_service.py` / `dwg_support.py`)
-
 ### 1.6.1 – 2026-12-26
 - Fixed start-up crash (`PermissionError`) when `~/.config` is not writable (seen on macOS): settings now go to the first writable folder (macOS `~/Library/Application Support/CAD_to_GIS`), and DWG tool detection never stops the app from starting
+- New option **Single layer per geometry type** (same as the QGIS plugin, contributed by Oisin-JK in plugin PR #6): one `points` / `lines` / `polygons` table instead of one per CAD layer; the CAD layer is kept in `cad_layer`, plus `feat_kind`. Also `--single-layer` in `tools/cli_convert.py`, which now writes GPKG when the output ends in `.gpkg`
+- Conversion engine synced with plugin 1.6.1 (identical `conversion_service.py` / `dwg_support.py`)
 
 ### 1.6.0 – 2026-12-26
 - **Log panel**: engine progress, warnings and errors are shown; the conversion summary lists failed layers (write errors used to be invisible)
